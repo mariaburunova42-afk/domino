@@ -1,4 +1,4 @@
-import type { Arm, Tile } from '../engine/engine.ts';
+import type { Arm, SpinnerAt, Tile } from '../engine/engine.ts';
 
 export interface Cell { key: string; x: number; y: number; rot: number; first: number; second: number }
 export interface Target { arm: string; x: number; y: number; rot: number }
@@ -14,7 +14,7 @@ const START_DIR: Record<string, number> = { L: 0, U: 1, R: 2, D: 3 };
  * Раскладка цепочки «вертушкой»: каждая ветка идёт от центра и поворачивает по часовой стрелке,
  * когда упирается в границу своего уровня. Уровни вложены, поэтому ветки не пересекаются.
  */
-export function layoutChain(root: Tile | null, arms: Arm[], wide: boolean): Layout {
+export function layoutChain(root: Tile | null, arms: Arm[], wide: boolean, spinner?: SpinnerAt | null): Layout {
   const cells: Cell[] = [];
   const targets: Target[] = [];
   if (!root) return { cells, targets: [{ arm: 'root', x: 0, y: 0, rot: 0 }], minX: -2, maxX: 2, minY: -2, maxY: 2 };
@@ -24,19 +24,31 @@ export function layoutChain(root: Tile | null, arms: Arm[], wide: boolean): Layo
   cells.push({ key: 't' + root.id, x: 0, y: 0, rot: rootDouble ? 0 : 270, first: root.a, second: root.b });
   const hx = rootDouble ? 0.5 : 1;
 
+  // где лежит вертушка, если это не центральная кость: от неё пойдут боковые ветки
+  let spin: { x: number; y: number; dir: number } | null = null;
+
   for (const arm of arms) {
     let dir = START_DIR[arm.id];
     if (dir === undefined) continue;
     let px = arm.id === 'L' ? -hx : arm.id === 'R' ? hx : 0;
     let py = arm.id === 'U' ? -1 : arm.id === 'D' ? 1 : 0;
-    let seg = 0;
+    let ox = 0, oy = 0;   // откуда ветка начала расти — повороты считаем от этой точки
     // предыдущая кость — дубль, стоящий поперёк (от него поворачиваем с торца)
     let perp: { x: number; y: number } | null = (arm.id === 'L' || arm.id === 'R') && rootDouble ? { x: 0, y: 0 } : null;
+    if ((arm.id === 'U' || arm.id === 'D') && spin) {
+      dir = arm.id === 'U' ? (spin.dir + 3) % 4 : (spin.dir + 1) % 4;
+      const [dx, dy] = DIRS[dir];
+      ox = spin.x; oy = spin.y;
+      px = spin.x + dx; py = spin.y + dy;
+      perp = null;
+    }
+    let seg = 0;
 
     const step = (double: boolean) => {
       const [dx, dy] = DIRS[dir];
       const lim = (dx !== 0 ? X0 : Y0) + seg * G;
-      const beyond = dx < 0 ? px <= -lim : dx > 0 ? px >= lim : dy < 0 ? py <= -lim : py >= lim;
+      const rx = px - ox, ry = py - oy;
+      const beyond = dx < 0 ? rx <= -lim : dx > 0 ? rx >= lim : dy < 0 ? ry <= -lim : ry >= lim;
       if (beyond) {
         const nd = (dir + 1) % 4;
         const [nx, ny] = DIRS[nd];
@@ -62,9 +74,11 @@ export function layoutChain(root: Tile | null, arms: Arm[], wide: boolean): Layo
       return { x: c.x, y: c.y, rot: ROT[dir] };
     };
 
-    for (const pl of arm.tiles) {
+    for (let k = 0; k < arm.tiles.length; k++) {
+      const pl = arm.tiles[k];
       const c = step(pl.tile.a === pl.tile.b);
       cells.push({ key: 't' + pl.tile.id, ...c, first: pl.inV, second: pl.outV });
+      if (spinner && spinner.arm === arm.id && spinner.i === k) spin = { x: c.x, y: c.y, dir };
     }
     const g = step(false);
     targets.push({ arm: arm.id, ...g });

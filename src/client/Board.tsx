@@ -33,7 +33,8 @@ function ChainBoard({ round, targetArms, onTarget }: Props) {
   const { w, h } = useSize(ref);
   const [z, setZ] = useState(1);
   const colored = round.maxPip > 6;
-  const lay = useMemo(() => layoutChain(round.root, round.arms, w >= h), [round.root, round.arms, w >= h]);
+  const lay = useMemo(() => layoutChain(round.root, round.arms, w >= h, round.spinner),
+    [round.root, round.arms, round.spinner, w >= h]);
   const bw = lay.maxX - lay.minX, bh = lay.maxY - lay.minY;
   const W = w * z, H = h * z;
   const fit = Math.max(5, Math.min(46, w / bw, h / bh)) || 20;
@@ -62,7 +63,6 @@ function ChainBoard({ round, targetArms, onTarget }: Props) {
               onClick={() => onTarget(t.arm)}
             />
           ))}
-          {!round.root && !targetArms && <div className="board-hint">Стол пуст — первый ход</div>}
         </div>
       </div>
       {(fit < 22 || z > 1) && (

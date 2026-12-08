@@ -53,6 +53,7 @@ interface Room {
   phase: RoomView['phase'];
   totals: number[];
   roundNo: number;
+  lastWinner: number | null;  // пятачки: он заходит в следующем коне
   round: RoundState | null;
   summary?: RoundSummary;
   result?: GameResult;
@@ -120,6 +121,7 @@ function sysMsg(room: Room, text: string) {
 function startRound(room: Room) {
   room.round = createRound({
     mode: room.settings.mode, n: room.seats.length, teams: room.settings.teams, roundNo: room.roundNo,
+    starter: room.lastWinner,
   });
   room.phase = 'play';
   room.summary = undefined;
@@ -134,7 +136,11 @@ function finishRound(room: Room) {
   deltas.forEach((d, i) => { room.totals[i] += d; });
   room.summary = { winner: r.winner!, fish: r.fish, deltas, hands: r.hands };
   room.roundNo++;
-  sysMsg(room, r.fish ? `Рыба! Раунд за игроком ${room.seats[r.winner!].name}.` : `${room.seats[r.winner!].name} выходит и забирает раунд.`);
+  room.lastWinner = r.winner!;
+  const fishMsg = room.settings.mode === 'fives'
+    ? `Рыба! Её поставил ${room.seats[r.winner!].name} — его кости не в минус.`
+    : `Рыба! Раунд за игроком ${room.seats[r.winner!].name}.`;
+  sysMsg(room, r.fish ? fishMsg : `${room.seats[r.winner!].name} выходит и забирает раунд.`);
   const teams = r.teams;
   const winSides = gameWinners(room.settings.mode, room.totals, teams, {
     limit: room.settings.limit, rounds: room.settings.rounds, roundsPlayed: room.roundNo,
@@ -265,7 +271,7 @@ io.on('connection', (socket: Socket) => {
       code, hostPid: pid,
       settings: { mode: 'classic', limit: DEFAULT_LIMIT.classic, rounds: 5, teams: false },
       seats: [{ pid, name: cleanName(d?.name), level: 'strong', socketId: null, disconnectedAt: null, gone: false }],
-      phase: 'lobby', totals: [0], roundNo: 0, round: null, chat: [],
+      phase: 'lobby', totals: [0], roundNo: 0, lastWinner: null, round: null, chat: [],
       timer: null, autoSeat: null, emptySince: null, lastChat: new Map(),
     };
     rooms.set(code, r);
@@ -345,6 +351,7 @@ io.on('connection', (socket: Socket) => {
     normalizeSettings(room);
     room.totals = room.seats.map(() => 0);
     room.roundNo = 0;
+    room.lastWinner = null;
     room.result = undefined;
     sysMsg(room, 'Игра начинается!');
     startRound(room);
@@ -368,6 +375,7 @@ io.on('connection', (socket: Socket) => {
       room.round = null; room.summary = undefined; room.result = undefined;
       room.totals = room.seats.map(() => 0);
       room.roundNo = 0;
+      room.lastWinner = null;
       // вышедшие из игры места освобождаются
       room.seats = room.seats.filter(s => isBot(s) || !s.gone);
       room.totals = room.seats.map(() => 0);

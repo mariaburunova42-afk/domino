@@ -13,6 +13,9 @@ export interface Arm {
   open?: boolean;        // ветка открыта для всех
 }
 
+/** Пятачки: место первого дубля на столе — он и даёт две боковые стороны. */
+export interface SpinnerAt { arm: string; i: number }   // arm: 'root' | 'L' | 'R'; i — номер кости в ветке
+
 export type Move =
   | { t: 'play'; tile: number; arm: string }
   | { t: 'draw' }
@@ -35,9 +38,10 @@ export interface RoundState {
   boneyard: Tile[];
   root: Tile | null;
   arms: Arm[];
-  spinner: boolean;            // пятачки: первый дубль, от которого растут 4 стороны
+  spinner: SpinnerAt | null;   // пятачки: первый дубль, от которого растут 4 стороны
   current: number;
-  starterTile: number | null;  // кость, с которой обязан зайти первый игрок
+  starterTile: number | null;  // кость, с которой обязан зайти первый игрок (null — на выбор)
+  lastPlayer: number | null;   // кто последним положил кость (пятачки: он «ставит рыбу»)
   drew: boolean;               // мексиканский поезд: уже брал из базара в этот ход
   chain: boolean;              // идёт серия дублей (козёл, пятачки)
   played: boolean;             // игрок поставил кость в этот ход
@@ -79,10 +83,15 @@ function shuffle<T>(arr: T[], rng: Rng): T[] {
 }
 
 export const isDouble = (t: Tile) => t.a === t.b;
+/** Пятачки: этими костями заходить нельзя — пусто-пусто и старший дубль набора. */
+export const noStart = (t: Tile, maxPip: number) => isDouble(t) && (t.a === 0 || t.a === maxPip);
 export const pips = (hand: Tile[]) => hand.reduce((s, t) => s + t.a + t.b, 0);
 export const sideOf = (s: { teams: boolean }, p: number) => (s.teams ? p % 2 : p);
 
-export function createRound(opts: { mode: Mode; n: number; teams?: boolean; roundNo?: number; rng?: Rng }): RoundState {
+export function createRound(opts: {
+  mode: Mode; n: number; teams?: boolean; roundNo?: number; rng?: Rng;
+  starter?: number | null;   // пятачки: кто закончил прошлый кон, тот заходит
+}): RoundState {
   const { mode, n } = opts;
   const rng = opts.rng ?? Math.random;
   const roundNo = opts.roundNo ?? 0;
@@ -90,8 +99,8 @@ export function createRound(opts: { mode: Mode; n: number; teams?: boolean; roun
   let tiles = makeSet(maxPip);
   const s: RoundState = {
     mode, maxPip, n, teams: !!opts.teams && n >= 4 && n % 2 === 0,
-    hands: [], boneyard: [], root: null, arms: [], spinner: false,
-    current: 0, starterTile: null, drew: false, chain: false, played: false,
+    hands: [], boneyard: [], root: null, arms: [], spinner: null,
+    current: 0, starterTile: null, lastPlayer: null, drew: false, chain: false, played: false,
     pendingDouble: null,
     voids: Array.from({ length: n }, () => []),
     roundScore: new Array(n).fill(0),
@@ -111,10 +120,16 @@ export function createRound(opts: { mode: Mode; n: number; teams?: boolean; roun
   for (let i = 0; i < n; i++) s.hands.push(tiles.splice(0, hand));
   s.boneyard = tiles;
 
-  if (mode !== 'mexican') {
+  const starter = opts.starter;
+  if (mode === 'fives' && starter != null && starter >= 0 && starter < n) {
+    // пятачки: следующий кон начинает победитель прошлого, кость — любая, кроме запрещённых
+    s.current = starter;
+    s.starterTile = null;
+  } else if (mode !== 'mexican') {
     let best: { p: number; t: Tile; key: number } | null = null;
     const consider = (p: number, t: Tile, key: number) => { if (!best || key > best.key) best = { p, t, key }; };
     s.hands.forEach((h, p) => h.forEach(t => {
+      if (mode === 'fives' && noStart(t, maxPip)) return; // этой костью не зайти
       if (isDouble(t)) {
         // классика и пятачки — старший дубль; козёл — младший, но 0-0 в последнюю очередь
         const key = mode === 'kozel' ? (t.a === 0 ? 1000 : 2000 - t.a) : 1000 + t.a;
@@ -127,6 +142,22 @@ export function createRound(opts: { mode: Mode; n: number; teams?: boolean; roun
   return s;
 }
 
+/** Пятачки: вертушка прикрыта с двух сторон — открываем две боковые ветки. */
+function openSides(s: RoundState) {
+  const sp = s.spinner;
+  if (!sp || s.arms.some(a => a.id === 'U')) return;
+  const L = s.arms.find(a => a.id === 'L')!, R = s.arms.find(a => a.id === 'R')!;
+  if (sp.arm === 'root') {
+    if (!L.tiles.length || !R.tiles.length) return;
+    s.arms.push({ id: 'U', startValue: s.root!.a, tiles: [] }, { id: 'D', startValue: s.root!.a, tiles: [] });
+    return;
+  }
+  const arm = sp.arm === 'L' ? L : R;
+  if (arm.tiles.length <= sp.i + 1) return;   // дубль ещё на конце ветки, не прикрыт
+  const v = arm.tiles[sp.i].outV;
+  s.arms.push({ id: 'U', startValue: v, tiles: [] }, { id: 'D', startValue: v, tiles: [] });
+}
+
 export function armEnd(arm: Arm): number {
   return arm.tiles.length ? arm.tiles[arm.tiles.length - 1].outV : arm.startValue;
 }
@@ -135,7 +166,15 @@ export function armEnd(arm: Arm): number {
 export function legalPlays(s: RoundState, p: number): Move[] {
   const hand = s.hands[p];
   if (!s.root) {
-    return hand.filter(t => t.id === s.starterTile).map(t => ({ t: 'play' as const, tile: t.id, arm: 'root' }));
+    if (s.starterTile !== null) {
+      return hand.filter(t => t.id === s.starterTile).map(t => ({ t: 'play' as const, tile: t.id, arm: 'root' }));
+    }
+    let open = hand;
+    if (s.mode === 'fives') {
+      const ok = hand.filter(t => !noStart(t, s.maxPip));
+      if (ok.length) open = ok; // запрет снимается, только если других костей вовсе нет
+    }
+    return open.map(t => ({ t: 'play' as const, tile: t.id, arm: 'root' }));
   }
   let arms: Arm[];
   if (s.mode === 'mexican') {
@@ -215,6 +254,10 @@ function endTurn(s: RoundState, ev: GameEvent[]) {
 function checkBlocked(s: RoundState, ev: GameEvent[]) {
   if (s.boneyard.length) return;
   for (let i = 0; i < s.n; i++) if (legalPlays(s, i).length) return;
+  if (s.mode === 'fives') {
+    // пятачки: рыбу поставил тот, кто положил последнюю кость — его кости не считаются
+    return finish(s, s.lastPlayer ?? s.current, true, ev);
+  }
   // «рыба»: побеждает сторона с наименьшей суммой точек
   const sideSum = new Map<number, number>();
   s.hands.forEach((h, i) => sideSum.set(sideOf(s, i), (sideSum.get(sideOf(s, i)) ?? 0) + pips(h)));
@@ -254,6 +297,7 @@ export function applyMove(s: RoundState, p: number, move: Move): GameEvent[] {
 
   const tile = hand.splice(hand.findIndex(t => t.id === move.tile), 1)[0];
   s.played = true;
+  s.lastPlayer = p;
   ev.push({ e: 'play', p, tile, arm: move.arm });
 
   if (move.arm === 'root') {
@@ -263,7 +307,7 @@ export function applyMove(s: RoundState, p: number, move: Move): GameEvent[] {
       { id: 'L', startValue: tile.a, tiles: [] },
       { id: 'R', startValue: tile.b, tiles: [] },
     ];
-    if (s.mode === 'fives' && isDouble(tile)) s.spinner = true;
+    if (s.mode === 'fives' && isDouble(tile)) s.spinner = { arm: 'root', i: -1 };
   } else {
     const arm = s.arms.find(a => a.id === move.arm)!;
     const v = armEnd(arm);
@@ -272,10 +316,11 @@ export function applyMove(s: RoundState, p: number, move: Move): GameEvent[] {
       if (arm.owner === p) arm.open = false;
       if (s.pendingDouble === arm.id) s.pendingDouble = null;
     }
-    if (s.spinner && !s.arms.some(a => a.id === 'U')
-      && s.arms.find(a => a.id === 'L')!.tiles.length && s.arms.find(a => a.id === 'R')!.tiles.length) {
-      s.arms.push({ id: 'U', startValue: s.root!.a, tiles: [] }, { id: 'D', startValue: s.root!.a, tiles: [] });
+    // первый дубль на столе становится вертушкой, даже если зашли не дублем
+    if (s.mode === 'fives' && !s.spinner && isDouble(tile) && (arm.id === 'L' || arm.id === 'R')) {
+      s.spinner = { arm: arm.id, i: arm.tiles.length - 1 };
     }
+    openSides(s);
   }
 
   if (!hand.length) { endTurn(s, ev); return ev; }
@@ -300,6 +345,9 @@ export function applyMove(s: RoundState, p: number, move: Move): GameEvent[] {
 /** Пятачки: штраф за оставшиеся кости. */
 export function fivesPenalty(hand: Tile[], maxPip: number): number {
   if (!hand.length) return 0;
+  const hasZero = hand.some(t => t.a === 0 && t.b === 0);
+  const hasTop = hand.some(t => t.a === maxPip && t.b === maxPip);
+  if (hasZero && hasTop) return 75; // пусто-пусто и старший дубль остались вместе
   if (hand.length === 1 && isDouble(hand[0])) {
     if (hand[0].a === 0) return 25;
     if (hand[0].a === maxPip) return 50;
@@ -323,7 +371,11 @@ export function scoreRound(s: RoundState): number[] {
   } else if (s.mode === 'mexican') {
     hp.forEach((v, i) => { d[i] = v; });
   } else {
-    s.hands.forEach((h, i) => { d[i] = s.roundScore[i] - fivesPenalty(h, s.maxPip); });
+    s.hands.forEach((h, i) => {
+      // рыба: тому, кто её поставил, кости не в минус
+      const pen = s.fish && i === w ? 0 : fivesPenalty(h, s.maxPip);
+      d[i] = s.roundScore[i] - pen;
+    });
   }
   return d;
 }
@@ -348,7 +400,7 @@ export function gameWinners(
 export interface PlayerView {
   mode: Mode; maxPip: number; n: number; teams: boolean;
   hand: Tile[]; counts: number[]; boneyard: number;
-  root: Tile | null; arms: Arm[]; spinner: boolean;
+  root: Tile | null; arms: Arm[]; spinner: SpinnerAt | null;
   current: number; legal: Move[]; chain: boolean;
   pendingDouble: string | null; roundScore: number[];
   ends: number; over: boolean; winner: number | null; fish: boolean;

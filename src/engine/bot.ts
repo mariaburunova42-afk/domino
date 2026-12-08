@@ -61,6 +61,9 @@ function evaluate(s: RoundState, p: number, move: Move, level: BotLevel): number
     // не оставлять сопернику лёгкие очки: штраф, если конец легко довести до кратного 5
     const c = fivesCount(sim);
     if (c % 5 !== 0 && (c % 5 === 4 || c % 5 === 1)) val -= 1;
+    // 0-0 и старший дубль на руках вместе — это −75, стараемся сбросить
+    const pair = mine.some(t => t.a === 0 && t.b === 0) && mine.some(t => t.a === sim.maxPip && t.b === sim.maxPip);
+    if (pair) val -= 9;
   }
   return val;
 }

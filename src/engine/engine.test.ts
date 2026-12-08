@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
-  createRound, legalMoves, applyMove, scoreRound, fivesPenalty, fivesCount, makeSet, setFor,
+  createRound, legalMoves, legalPlays, applyMove, scoreRound, fivesPenalty, fivesCount, makeSet, setFor,
   gameWinners, Mode, RoundState, Tile,
 } from './engine.ts';
+import { layoutChain } from '../client/layout.ts';
 import { chooseMove, BotLevel } from './bot.ts';
 
 function rngFrom(seed: number) {
@@ -52,6 +53,12 @@ describe('пятачки: штраф', () => {
     expect(pen([0, 0], [0, 1])).toBe(0); // не единственная кость
     expect(pen()).toBe(0);
   });
+  it('0-0 и старший дубль вместе → 75', () => {
+    expect(pen([0, 0], [6, 6])).toBe(75);
+    expect(pen([0, 0], [6, 6], [3, 4])).toBe(75);
+    expect(fivesPenalty([T(0, 0), T(9, 9), T(1, 2)], 9)).toBe(75);
+    expect(pen([0, 0], [6, 5])).toBe(10); // 11, старшего дубля нет
+  });
 });
 
 function manual(mode: Mode, hands: Tile[][], boneyard: Tile[] = []): RoundState {
@@ -94,7 +101,7 @@ describe('пятачки: игра', () => {
     expect(s.roundScore[1]).toBe(20);
     expect(s.current).toBe(0);
   });
-  it('рыба: штраф всем', () => {
+  it('рыба: ставивший её не в минус, остальные штрафуются', () => {
     const s = manual('fives', [
       [T(1, 1), T(6, 6)],
       [T(2, 2), T(3, 4)],
@@ -102,7 +109,49 @@ describe('пятачки: игра', () => {
     applyMove(s, 0, { t: 'play', tile: 101, arm: 'root' });
     expect(s.over).toBe(true);
     expect(s.fish).toBe(true);
-    expect(scoreRound(s)).toEqual([-50, -10]); // одна 6-6 → −50; 11 → −10
+    expect(s.winner).toBe(0);                  // рыбу поставил игрок 0
+    expect(scoreRound(s)).toEqual([0, -10]);   // 6-6 у рыбака не считается; 11 → −10
+  });
+  it('первый дубль не на заходе тоже открывает боковые стороны', () => {
+    const s = manual('fives', [
+      [T(6, 4), T(4, 4), T(4, 2), T(4, 1)],
+      [T(6, 3), T(3, 5), T(2, 2), T(0, 1)],
+    ]);
+    applyMove(s, 0, { t: 'play', tile: 604, arm: 'root' });  // заход не дублем
+    expect(s.spinner).toBe(null);
+    applyMove(s, 1, { t: 'play', tile: 603, arm: 'L' });     // конец L = 3
+    applyMove(s, 0, { t: 'play', tile: 404, arm: 'R' });     // первый дубль на столе
+    expect(s.spinner).toEqual({ arm: 'R', i: 0 });
+    expect(s.arms.map(a => a.id)).toEqual(['L', 'R']);       // ещё не прикрыт — сторон нет
+    expect(fivesCount(s)).toBe(11);                          // 3 + 4x2
+    applyMove(s, 1, { t: 'play', tile: 305, arm: 'L' });     // конец L = 5
+    applyMove(s, 0, { t: 'play', tile: 402, arm: 'R' });     // дубль прикрыт с двух сторон
+    expect(s.arms.map(a => a.id)).toEqual(['L', 'R', 'U', 'D']);
+    expect(s.arms.find(a => a.id === 'U')!.startValue).toBe(4);
+    expect(fivesCount(s)).toBe(7);                           // 5 + 2, пустые боковые не считаются
+    expect(legalPlays(s, 0).map(m => (m as { arm: string }).arm).sort()).toEqual(['D', 'U']);
+  });
+  it('нельзя заходить 0-0 и старшим дублем', () => {
+    const s = manual('fives', [[T(0, 0), T(6, 6), T(5, 3)], [T(1, 2)]]);
+    s.starterTile = null;
+    expect(legalMoves(s, 0)).toEqual([{ t: 'play', tile: 503, arm: 'root' }]);
+  });
+  it('первый кон: заходная кость никогда не 0-0 и не 6-6', () => {
+    for (let seed = 1; seed < 40; seed++) {
+      const s = createRound({ mode: 'fives', n: 4, rng: rngFrom(seed) });
+      const t = s.hands[s.current].find(x => x.id === s.starterTile)!;
+      expect(t.a === t.b && (t.a === 0 || t.a === 6)).toBe(false);
+    }
+  });
+  it('следующий кон заходит закончивший предыдущий, костью на выбор', () => {
+    const s = createRound({ mode: 'fives', n: 4, starter: 2, rng: rngFrom(7) });
+    expect(s.current).toBe(2);
+    expect(s.starterTile).toBe(null);
+    const banned = s.hands[2].filter(t => t.a === t.b && (t.a === 0 || t.a === 6)).map(t => t.id);
+    const ids = legalMoves(s, 2).map(m => (m as { tile: number }).tile);
+    expect(legalMoves(s, 0)).toEqual([]);
+    expect(ids.length).toBe(s.hands[2].length - banned.length);
+    for (const b of banned) expect(ids).not.toContain(b);
   });
 });
 
@@ -154,6 +203,33 @@ describe('мексиканский поезд', () => {
     expect(s.current).toBe(0);
     expect(s.pendingDouble).toBe('p0');
     expect(legalMoves(s, 0)).toEqual([{ t: 'play', tile: 301, arm: 'p0' }]);
+  });
+});
+
+describe('раскладка стола', () => {
+  // кость занимает 1x2 клетки, повёрнутая — 2x1
+  const box = (c: { x: number; y: number; rot: number }) =>
+    c.rot % 180 === 0 ? { x: c.x, y: c.y, w: 1, h: 2 } : { x: c.x, y: c.y, w: 2, h: 1 };
+  it('кости на столе не накладываются друг на друга', () => {
+    for (let n = 2; n <= 4; n++) {
+      for (let g = 0; g < 6; g++) {
+        const rng = rngFrom(n * 97 + g + 1);
+        const s = createRound({ mode: 'fives', n, rng });
+        while (!s.over) {
+          applyMove(s, s.current, chooseMove(s, s.current, 'strong', rng));
+          for (const wide of [true, false]) {
+            const cells = layoutChain(s.root, s.arms, wide, s.spinner).cells.map(box);
+            for (let i = 0; i < cells.length; i++) for (let j = i + 1; j < cells.length; j++) {
+              const a = cells[i], b = cells[j];
+              const hit = Math.abs(a.x - b.x) < (a.w + b.w) / 2 - 0.01
+                && Math.abs(a.y - b.y) < (a.h + b.h) / 2 - 0.01;
+              if (hit) throw new Error('наложение: n=' + n + ' g=' + g + ' wide=' + wide
+                + ' ' + JSON.stringify(a) + ' ' + JSON.stringify(b));
+            }
+          }
+        }
+      }
+    }
   });
 });
 

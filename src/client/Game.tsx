@@ -69,8 +69,9 @@ export function Game({ view, offset, chat, bus, leave, notify }: Props) {
     if (res?.error) notify(res.error);
   }
   function clickTile(id: number) {
+    if (!myTurn) return;
     const arms = armsByTile.get(id);
-    if (!myTurn || !arms) return;
+    if (!arms) return notify('Эта кость не подходит');
     if (arms.length === 1) return send({ t: 'play', tile: id, arm: arms[0] });
     setSelected(selected === id ? null : id);
   }
@@ -84,15 +85,7 @@ export function Game({ view, offset, chat, bus, leave, notify }: Props) {
     ? round.roundScore.reduce((s, v, j) => s + (j % 2 === i % 2 ? v : 0), 0) : round.roundScore[i];
 
   let status = '';
-  if (view.phase === 'play') {
-    if (!myTurn) status = `Ходит ${view.seats[round.current].name}`;
-    else if (canDraw) status = 'Нечем ходить — берите из базара';
-    else if (canEnd) status = 'Можно выставить ещё дубль или завершить ход';
-    else if (legal.length === 1 && legal[0].t === 'pass') status = 'Нечем ходить — пас';
-    else if (selected !== null) status = 'Выберите, куда поставить';
-    else if (round.pendingDouble) status = 'Ваш ход — нужно прикрыть дубль';
-    else status = 'Ваш ход';
-  }
+  if (view.phase === 'play') status = myTurn ? 'Ваш ход' : `Ходит ${view.seats[round.current].name}`;
 
   const handU = round.hand.length > 21 ? 30 : round.hand.length > 12 ? 36 : 44;
   const unread = Math.max(0, chat.length - seenChat);
@@ -152,7 +145,7 @@ export function Game({ view, offset, chat, bus, leave, notify }: Props) {
               <span>сумма концов</span><b>{round.ends}</b>
             </div>
           )}
-          <button className={'boneyard' + (myTurn && canDraw ? ' glow' : '')} disabled={!(myTurn && canDraw)} onClick={() => send({ t: 'draw' })}>
+          <button className="boneyard" disabled={!(myTurn && canDraw)} onClick={() => send({ t: 'draw' })}>
             <span className="stack"><i /><i /><i /></span>
             <b>{round.boneyard}</b><span>базар</span>
           </button>
@@ -182,10 +175,9 @@ export function Game({ view, offset, chat, bus, leave, notify }: Props) {
         </div>
         <div className="hand">
           {round.hand.map((t, idx) => {
-            const playable = myTurn && armsByTile.has(t.id);
             return (
               <TileView key={t.id} a={t.a} b={t.b} u={handU} colored={round.maxPip > 6}
-                className={`in-hand ${playable ? 'playable' : ''} ${selected === t.id ? 'selected' : ''} ${myTurn && !playable ? 'dim' : ''}`}
+                className={`in-hand ${selected === t.id ? 'selected' : ''}`}
                 style={{ animationDelay: `${Math.min(idx, 14) * 40}ms` }}
                 onClick={() => clickTile(t.id)} />
             );
@@ -284,8 +276,10 @@ function RoundEnd({ view, now, leave }: { view: RoomView; now: number; leave: ()
           <>
             <div className="crown">{sum.fish ? '🐟' : '🏁'}</div>
             <h2>{sum.fish ? 'Рыба!' : `${view.seats[sum.winner].name} выходит`}</h2>
-            {view.settings.mode === 'fives' && <p className="muted small">Итог раунда = набранные очки минус штраф за кости, оставшиеся на руках.</p>}
-            {sum.fish && <p className="lead">Никто не может походить. Меньше всего точек у игрока <b>{view.seats[sum.winner].name}</b>.</p>}
+            {view.settings.mode === 'fives' && <p className="muted small">Итог кона = набранные очки минус штраф за кости, оставшиеся на руках. Следующий кон заходит {view.seats[sum.winner].name}.</p>}
+            {sum.fish && (view.settings.mode === 'fives'
+              ? <p className="lead">Никто не может походить. Рыбу поставил <b>{view.seats[sum.winner].name}</b> — его кости не в минус.</p>
+              : <p className="lead">Никто не может походить. Меньше всего точек у игрока <b>{view.seats[sum.winner].name}</b>.</p>)}
           </>
         )}
         <ScoreTable view={view} deltas={sum.deltas} />
